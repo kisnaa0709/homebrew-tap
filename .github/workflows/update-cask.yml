@@ -90,11 +90,16 @@ jobs:
       HOMEBREW_NO_ANALYTICS: "1"
       HOMEBREW_NO_ENV_HINTS: "1"
     steps:
-      - name: Install Tasque from the tap, then remove it
+      # The same one command the website and README give. Since Homebrew 6, installing a cask by its
+      # full name trusts that one cask, so users need no separate `brew tap` or `brew trust` step.
+      - name: Install Tasque with the website's command
         run: |
-          brew tap kisnaa0709/tap
-          brew style --cask kisnaa0709/tap/tasque || echo "::warning::brew style has suggestions for the cask (see above)."
-          brew audit --cask --online kisnaa0709/tap/tasque
           brew install --cask kisnaa0709/tap/tasque
           test -d /Applications/Tasque.app
-          brew uninstall --cask --zap kisnaa0709/tap/tasque
+      - name: Check the cask with Homebrew's own tools
+        run: |
+          brew style --cask kisnaa0709/tap/tasque || echo "::warning::brew style has suggestions for the cask (see above)."
+          brew audit --cask --online kisnaa0709/tap/tasque
+      - name: Remove it again
+        if: always()
+        run: brew uninstall --cask --zap kisnaa0709/tap/tasque || true
