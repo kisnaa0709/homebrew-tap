@@ -78,10 +78,10 @@ def cask_now() -> tuple[str | None, str | None]:
 
 
 def macos_requirement(min_macos: str) -> str:
-    """`depends_on macos: ">= :monterey"` for "12.0", or nothing when Homebrew has no name for it."""
+    """`depends_on macos: :monterey` (Monterey or later) for "12.0", or nothing when Homebrew has no name for it."""
     parts = min_macos.split(".")
     name = MACOS_NAMES.get(".".join(parts[:2])) if parts[0] == "10" else MACOS_NAMES.get(parts[0])
-    return f'  depends_on macos: ">= :{name}"\n' if name else ""
+    return f"  depends_on macos: :{name}\n" if name else ""
 
 
 def render(mac: dict, site: str = SITE) -> str:
