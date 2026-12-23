@@ -3,8 +3,11 @@
 #
 # Twice an hour it reads https://tasque.club/downloads/latest.json, which `npm run release` writes
 # and which goes live when the site deploys. When the site serves a new installer, it downloads it,
-# checks its size and SHA-256, rewrites the cask, installs it on a Mac the way users do, and only
-# then pushes. To update right away, open Actions > Update Tasque cask > Run workflow.
+# checks its size and SHA-256 against that list, rewrites the cask and pushes it. Then it installs
+# Tasque from the tap on a Mac, the way users do; GitHub emails you if that fails.
+# (Publishing doesn't wait for the Mac: GitHub's Mac runners can queue for a long time, and the old
+# installer is already gone from the site, so a late cask would leave `brew install` broken.)
+# To update right away, open Actions > Update Tasque cask > Run workflow.
 name: Update Tasque cask
 
 on:
@@ -30,7 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.check.outputs.changed }}
-      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -51,44 +53,48 @@ jobs:
           git commit -m "Keep the update check running"
           git push origin HEAD:main
 
-  update:
-    name: Update, test and publish the cask
+  publish:
+    name: Update and publish the cask
     needs: check
     if: needs.check.outputs.changed == 'true' || inputs.force
-    runs-on: macos-latest
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_ANALYTICS: "1"
-      HOMEBREW_NO_ENV_HINTS: "1"
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
           ref: main
       - id: write
-        name: Write the cask for the site's installer
+        name: Write the cask for the site's installer (after checking its SHA-256)
         run: python3 .github/scripts/update_cask.py write
-      - id: commit
-        name: Commit it (pushed only once the install test passes)
+      - name: Check the cask is valid Ruby
+        run: ruby -c Casks/tasque.rb
+      - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Casks/tasque.rb
           if git diff --cached --quiet; then
             echo "The cask already matches the site."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             git commit -m "Tasque ${{ steps.write.outputs.version }}"
-            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git push origin HEAD:main
           fi
-      - name: Install it the way users do
+
+  test:
+    name: Install it on a Mac the way users do
+    needs: publish
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - name: Install Tasque from the tap, then remove it
         run: |
-          brew tap kisnaa0709/tap "$GITHUB_WORKSPACE"
+          brew tap kisnaa0709/tap
           brew style --cask kisnaa0709/tap/tasque || echo "::warning::brew style has suggestions for the cask (see above)."
           brew audit --cask --online kisnaa0709/tap/tasque
           brew install --cask kisnaa0709/tap/tasque
           test -d /Applications/Tasque.app
           brew uninstall --cask --zap kisnaa0709/tap/tasque
-      - name: Publish
-        if: steps.commit.outputs.changed == 'true'
-        run: git push origin HEAD:main
