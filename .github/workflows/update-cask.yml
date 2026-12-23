@@ -1,0 +1,94 @@
+# Keeps Casks/tasque.rb in step with the Tasque installer on tasque.club, so
+# `brew install --cask kisnaa0709/tap/tasque` always gets the newest version.
+#
+# Twice an hour it reads https://tasque.club/downloads/latest.json, which `npm run release` writes
+# and which goes live when the site deploys. When the site serves a new installer, it downloads it,
+# checks its size and SHA-256, rewrites the cask, installs it on a Mac the way users do, and only
+# then pushes. To update right away, open Actions > Update Tasque cask > Run workflow.
+name: Update Tasque cask
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and test the cask even if the version hasn't changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-cask
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare with tasque.club
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - id: check
+        run: python3 .github/scripts/update_cask.py check
+      # GitHub turns off scheduled workflows in public repos with no commits for 60 days.
+      # A one-line commit after 45 quiet days keeps this one running between releases.
+      - name: Keep the schedule running
+        if: github.event_name == 'schedule' && steps.check.outputs.changed != 'true'
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -lt $(( 45 * 24 * 3600 )) ]; then exit 0; fi
+          date -u +%Y-%m-%d > .github/last-check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/last-check
+          git commit -m "Keep the update check running"
+          git push origin HEAD:main
+
+  update:
+    name: Update, test and publish the cask
+    needs: check
+    if: needs.check.outputs.changed == 'true' || inputs.force
+    runs-on: macos-latest
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - id: write
+        name: Write the cask for the site's installer
+        run: python3 .github/scripts/update_cask.py write
+      - id: commit
+        name: Commit it (pushed only once the install test passes)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/tasque.rb
+          if git diff --cached --quiet; then
+            echo "The cask already matches the site."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "Tasque ${{ steps.write.outputs.version }}"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install it the way users do
+        run: |
+          brew tap kisnaa0709/tap "$GITHUB_WORKSPACE"
+          brew style --cask kisnaa0709/tap/tasque || echo "::warning::brew style has suggestions for the cask (see above)."
+          brew audit --cask --online kisnaa0709/tap/tasque
+          brew install --cask kisnaa0709/tap/tasque
+          test -d /Applications/Tasque.app
+          brew uninstall --cask --zap kisnaa0709/tap/tasque
+      - name: Publish
+        if: steps.commit.outputs.changed == 'true'
+        run: git push origin HEAD:main
