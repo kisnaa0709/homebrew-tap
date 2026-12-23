@@ -9,7 +9,8 @@ goes live when the site deploys). This script reads that list:
                            and rewrites Casks/tasque.rb for it
 
 In GitHub Actions both print their results as step outputs (changed, version).
-TASQUE_SITE points it at another copy of the site, for testing.
+TASQUE_SITE points it at another copy of the site, for testing. With TASQUE_SOFT_FAIL=true (the
+scheduled runs), `check` only warns when the site can't be reached, and the next run tries again.
 """
 from __future__ import annotations
 
@@ -33,17 +34,21 @@ MACOS_NAMES = {
 DEFAULT_MIN_MACOS = "12.0"  # until the site's list says (tauri.conf.json minimumSystemVersion)
 
 
-def fetch(url: str, tries: int = 4) -> bytes:
-    """The body at url, trying again a few times: the site can be in the middle of a deploy."""
+class Unreachable(Exception):
+    """The site didn't answer: down, mid-deploy, or a network problem between it and GitHub."""
+
+
+def fetch(url: str, tries: int = 3) -> bytes:
+    """The body at url, trying again a couple of times: the site can be in the middle of a deploy."""
     for attempt in range(1, tries + 1):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "kisnaa0709-homebrew-tap", "Cache-Control": "no-cache"})
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=60) as r:
                 return r.read()
         except Exception as e:  # network errors, or 5xx while the site restarts
             if attempt == tries:
-                sys.exit(f"Couldn't fetch {url}: {e}")
-            time.sleep(10 * attempt)
+                raise Unreachable(f"Couldn't fetch {url}: {e}") from e
+            time.sleep(15 * attempt)
     raise AssertionError("unreachable")
 
 
@@ -136,7 +141,14 @@ def output(**values: str) -> None:
 
 
 def check() -> None:
-    mac = site_build()
+    try:
+        mac = site_build()
+    except Unreachable as e:
+        if os.environ.get("TASQUE_SOFT_FAIL") != "true":
+            raise
+        print(f"::warning::{e}. Trying again on the next scheduled run.")
+        output(changed="false", version="")
+        return
     behind = cask_now() != (mac["version"], mac["sha256"])
     print(f"The site serves Tasque {mac['version']}; the cask has {cask_now()[0] or 'nothing'}.")
     output(changed="true" if behind else "false", version=mac["version"])
@@ -162,9 +174,12 @@ def write() -> None:
 
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "check":
-        check()
-    elif command == "write":
-        write()
-    else:
-        sys.exit("Usage: update_cask.py check|write")
+    try:
+        if command == "check":
+            check()
+        elif command == "write":
+            write()
+        else:
+            sys.exit("Usage: update_cask.py check|write")
+    except Unreachable as e:
+        sys.exit(str(e))
